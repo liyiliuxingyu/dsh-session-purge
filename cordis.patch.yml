@@ -1,0 +1,6 @@
+# Layer contributed by dsh-session-purge.
+# The single row mounts the Host half; the browser half is loaded because
+# package.json declares dsh.client with a platform: web entry.
+- insert:
+    - id: session-purge
+      name: dsh-session-purge

@@ -1,0 +1,59 @@
+{
+  "name": "dsh-session-purge",
+  "version": "0.1.0",
+  "description": "为 DeepSeek Harness 提供会话右键永久删除功能的插件",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "DESIGN.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "流星雨",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "session",
+    "purge",
+    "delete",
+    "context-menu"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liyiliuxingyu/dsh-session-purge.git"
+  },
+  "homepage": "https://github.com/liyiliuxingyu/dsh-session-purge#readme",
+  "bugs": {
+    "url": "https://github.com/liyiliuxingyu/dsh-session-purge/issues"
+  },
+  "scripts": {
+    "test": "node --test test/purge.test.mjs test/client.test.mjs",
+    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1"
+  }
+}
