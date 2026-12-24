@@ -16,15 +16,13 @@ const react = {
   createElement: (type, props) => ({ type, props }),
   useState: (value) => [value, () => {}],
   useEffect: () => {},
+  useRef: (value) => ({ current: value }),
 }
 
 function makeRequire() {
   return (name) => {
     if (name === 'react') return react
-    if (name === '@deepseek-ai/dsh-client-store') return { createSnapshotStore }
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') {
-      return { Button: function Button() {}, Modal: function Modal() {} }
-    }
+    if (name === 'react-dom') return { createPortal: (node, container) => ({ node, container }) }
     throw new Error('unexpected require: ' + name)
   }
 }
@@ -46,7 +44,7 @@ test('client bundle registers menus, overlay, and dictionaries', () => {
   const dictionaries = []
   const menus = []
   const overlays = []
-  const fakeSessions = { refresh: async () => {}, list: createSnapshotStore({ byId: { s1: { title: 'My chat' } } }) }
+  const fakeSessions = { refresh: async () => {}, list: createSnapshotStore({ byId: { s1: { displayTitle: 'My chat', title: 'My chat' } } }) }
 
   const ctx = {
     effect(callback) { const cleanup = callback(); return () => { if (typeof cleanup === 'function') cleanup() } },
@@ -82,9 +80,15 @@ test('client bundle registers menus, overlay, and dictionaries', () => {
   const injected = overlays[0].definition.inject()
   assert.equal(injected.hooks.sessionPurge.getSnapshot().open, true)
   assert.equal(injected.hooks.sessionPurge.getSnapshot().title, 'My chat')
+  assert.equal(typeof injected.hooks.sessionPurge.subscribe, 'function')
 
   const headerMenu = menus.find(menu => menu.target === 'sessionHeader')
   const headerActions = headerMenu.resolve({ sessionId: 's1' })
   headerActions[0].run()
   assert.equal(injected.hooks.sessionPurge.getSnapshot().title, 'My chat')
+
+  actions[0].run()
+  injected.dismiss()
+  assert.equal(injected.hooks.sessionPurge.getSnapshot().open, false)
+  assert.equal(injected.hooks.sessionPurge.getSnapshot().sessionId, '')
 })

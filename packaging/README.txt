@@ -1,8 +1,8 @@
-﻿DeepSeek Harness 右键永久删除会话 插件包
-版本 0.1.0
+DeepSeek Harness 右键永久删除会话 插件包
+版本 0.2.0
 
 适用版本
-  DeepSeek Harness 0.2.2-rc.5 系列（Windows）。
+  DeepSeek Harness 0.4.0-alpha.1（Windows）。
 
 安装步骤
   1. 解压本 ZIP 到任意目录，不要在压缩包里直接双击。
@@ -27,14 +27,14 @@ DSH_HOME 默认是 %USERPROFILE%\.dsh。自定义路径时：
   运行 uninstall.ps1 时加 -KeepFiles 可保留插件文件。
 
 使用注意
-  - 永久删除不可恢复：会删除会话日志与运行记录。
-  - 本次运行中打开过的会话不能立即删除，可加入清理队列，下次启动自动删除。
-  - 附件对象默认保留；只支持 JSONL 会话后端。
-  - 删除前建议先用内置的“复制会话为 Markdown”或“下载 Session 日志”备份。
-  - 同一 DSH 数据目录被多个 DSH 进程同时使用时，不要执行删除。
+  - 永久删除不可恢复：通过 DSH 持久化后端的删除预留移除会话日志与运行记录。
+  - 本次运行中仍活动的会话不能立即删除，可加入清理队列，下次启动自动删除。
+  - 附件对象默认保留；需要持久化后端声明 delete 能力（默认 JSONL 支持，SQLite 不支持）。
+  - 删除前建议先用内置的会话导出等方式备份。
+  - 同一 DSH 数据目录被多个 DSH 进程同时使用时，reserveDeletion 会拒绝有写者的会话并让其留在队列；仍建议避免并发删除。
 
 兼容性
-  - 依赖 0.2.2-rc.5 系列的 Host/Client API；不兼容的 bundle 会被 loader 跳过。
+  - 需要 DSH 0.4.0-alpha.1；engines.dsh 不匹配的 bundle 会被 loader 跳过。
   - 安装脚本仅限 Windows；插件本体是标准 DSH 组合包。
 
 故障排查
@@ -46,5 +46,5 @@ DSH_HOME 默认是 %USERPROFILE%\.dsh。自定义路径时：
 文件清单
   install.cmd / install.ps1       安装
   uninstall.cmd / uninstall.ps1   卸载
-  plugin\                        插件本体（package.json、lib、cordis.patch.yml）
+  plugin\                        插件本体（package.json、lib、locale、icon.svg、cordis.patch.yml）
   README.txt                      本文件

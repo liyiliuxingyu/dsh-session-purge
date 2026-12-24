@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Install dsh-session-purge into a DeepSeek Harness profile.
 
@@ -22,6 +22,14 @@ $candidates = @()
 if ($DshCli -ne '') { $candidates += $DshCli }
 $command = Get-Command dsh -ErrorAction SilentlyContinue
 if ($command -ne $null) { $candidates += $command.Source }
+if (-not [string]::IsNullOrWhiteSpace($env:DSH_INSTALL_DIR)) {
+  $installMarker = '\resources\app.asar\'
+  $markerIndex = $env:DSH_INSTALL_DIR.IndexOf($installMarker, [StringComparison]::OrdinalIgnoreCase)
+  if ($markerIndex -gt 0) {
+    $candidates += (Join-Path $env:DSH_INSTALL_DIR.Substring(0, $markerIndex) 'resources\runtime\cli\bin\dsh.cmd')
+  }
+}
+$candidates += 'C:\apps\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 $candidates += 'D:\apps\DeepSeek_Harness\resources\runtime\cli\bin\dsh.cmd'
 
 $cli = $candidates | Where-Object { $_ -ne '' -and (Test-Path $_) } | Select-Object -First 1

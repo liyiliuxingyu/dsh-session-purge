@@ -1,28 +1,85 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import {
   apply,
-  assertArtifactPath,
   parsePurgeRequest,
   planTargets,
   PURGE_ROUTE,
-  removeSessionArtifact,
 } from '../lib/index.js'
 
-/** Build a Host context double covering the services this plugin touches. */
-function createHost({ live = [], records = [], snapshots = {}, home }) {
+/** One in-memory Session snapshot as the 0.4 persistence seam reports it. */
+function snapshot(id) {
+  return {
+    header: { id, cwd: '.', isSeeded: false, version: 4, createdAt: Date.now() },
+    revision: 1,
+    location: { kind: 'jsonl', path: join('.', id, 'session.v4.jsonl.zstd') },
+  }
+}
+
+/**
+ * Build a Host context double covering the 0.4 services this plugin touches.
+ * The persistence double reserves the write claim before delete and refuses to
+ * delete a live Session, the same contract the shipped JSONL backend follows.
+ */
+function createHost({ live = [], records, snapshots = {}, home, canDelete = true, busy = [], deleteFailures = [] }) {
   const routes = new Map()
+  const liveSet = new Set(live)
+  const busySet = new Set(busy)
+  const failedDeletes = new Set(deleteFailures)
+  const holding = new Set()
+  const state = { reserved: [], released: [], deleted: [], statCalls: [] }
+  const headers = records === undefined
+    ? Object.keys(snapshots).map(id => ({ id }))
+    : records
+  const persistence = {
+    capabilities: () => ({ delete: canDelete }),
+    async stat(id) {
+      state.statCalls.push(id)
+      return snapshots[id]
+    },
+    async reserveDeletion(id) {
+      if (liveSet.has(id) || busySet.has(id) || holding.has(id)) {
+        const error = new Error('Session "' + id + '" is already owned by an active write handle')
+        error.name = 'SessionAlreadyOwnedError'
+        throw error
+      }
+      if (!canDelete) {
+        const error = new Error('SQLite Session persistence does not support deletion')
+        error.code = 'SESSION_DELETE_UNSUPPORTED'
+        throw error
+      }
+      let ended = false
+      holding.add(id)
+      state.reserved.push(id)
+      return {
+        async delete() {
+          if (ended) throw new Error('the deletion reservation is already ended')
+          if (failedDeletes.has(id)) throw new Error('simulated delete failure for ' + id)
+          ended = true
+          holding.delete(id)
+          delete snapshots[id]
+          state.deleted.push(id)
+        },
+        async release() {
+          if (ended) return
+          ended = true
+          holding.delete(id)
+          state.released.push(id)
+        },
+      }
+    },
+  }
   const ctx = {
     effect(callback) {
       const cleanup = callback()
       return () => { if (typeof cleanup === 'function') cleanup() }
     },
     get(name) {
-      if (name === 'sessions') return { get: id => (live.includes(id) ? { id } : undefined) }
+      if (name === 'sessions') return { get: id => (liveSet.has(id) ? { id } : undefined) }
       if (name === 'agents') return { get: () => undefined }
       return undefined
     },
@@ -35,22 +92,16 @@ function createHost({ live = [], records = [], snapshots = {}, home }) {
       },
     },
     sessionQuery: {
-      listSessions: async () => records.map(record => ({ header: record })),
+      listSessions: async () => headers.map(header => ({
+        header: { ...header },
+        live: header.live === true || liveSet.has(header.id),
+        persisted: snapshots[header.id] !== undefined,
+      })),
     },
-    sessionPersistence: {
-      stat: async (id) => {
-        const snapshot = snapshots[id]
-        if (snapshot === undefined) {
-          const error = new Error('Session not found: ' + id)
-          error.name = 'SessionPersistenceNotFoundError'
-          throw error
-        }
-        return snapshot
-      },
-    },
+    sessionPersistence: persistence,
   }
   apply(ctx, { home })
-  return routes
+  return { routes, state, snapshots }
 }
 
 /** POST one purge request through the registered route. */
@@ -61,20 +112,6 @@ async function post(route, body) {
     body: JSON.stringify(body),
   }))
   return { status: response.status, body: await response.json() }
-}
-
-/** Create one fake Session artifact directory and return its stat snapshot. */
-async function artifact(root, id) {
-  const directory = join(root, id)
-  await mkdir(directory, { recursive: true })
-  const logPath = join(directory, 'session.v4.jsonl.zstd')
-  await writeFile(logPath, 'compressed-bytes', 'utf8')
-  await writeFile(join(directory, 'session.lock'), '', 'utf8')
-  return {
-    header: { id, cwd: root, isSeeded: false, version: 4, createdAt: Date.now() },
-    revision: 1,
-    location: { kind: 'jsonl', path: logPath },
-  }
 }
 
 test('parsePurgeRequest validates intent and identity', () => {
@@ -101,58 +138,30 @@ test('planTargets walks subagent children breadth-first and honors the cap', () 
   assert.throws(() => planTargets(records, 'root', true, 3), /configured target limit/)
 })
 
-test('assertArtifactPath accepts generation logs and rejects anything else', () => {
-  assert.doesNotThrow(() => assertArtifactPath(join('C:', 'sessions', 'p', 'id', 'session.v4.jsonl.zstd')))
-  assert.doesNotThrow(() => assertArtifactPath(join('C:', 'sessions', 'p', 'id', 'session.jsonl')))
-  assert.throws(() => assertArtifactPath('relative/session.v4.jsonl.zstd'), /non-absolute/)
-  assert.throws(() => assertArtifactPath(join('C:', 'sessions', 'p', 'id', 'notes.txt')), /unexpected Session artifact/)
-  assert.throws(() => assertArtifactPath(join('C:', 'sessions', 'p', 'id', 'session.v4.jsonl.zstd.exe')), /unexpected Session artifact/)
-})
-
-test('removeSessionArtifact deletes logs and lock but preserves unrelated files', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-purge-'))
-  try {
-    const directory = join(root, 'id')
-    await mkdir(directory)
-    const logPath = join(directory, 'session.v4.jsonl.zstd')
-    await writeFile(logPath, 'log')
-    await writeFile(join(directory, 'session.lock'), '')
-    await writeFile(join(directory, 'notes.txt'), 'keep')
-    const result = await removeSessionArtifact(logPath)
-    assert.equal(result.removed, 2)
-    await assert.rejects(stat(logPath))
-    await assert.rejects(stat(join(directory, 'session.lock')))
-    assert.equal((await stat(join(directory, 'notes.txt'))).size, 4)
-    await rm(join(directory, 'notes.txt'))
-    const again = await removeSessionArtifact(logPath)
-    assert.equal(again.removed, 0)
-    await assert.rejects(stat(directory))
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('route permanently deletes a cold Session and its subagent children', async () => {
+test('route deletes a cold Session and its subagent children through persistence reservations', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-purge-route-'))
   const home = join(root, 'home')
   try {
-    const parent = await artifact(join(root, 'sessions'), 'root')
-    const child = await artifact(join(root, 'sessions'), 'child')
-    const routes = createHost({
+    const snapshots = { root: snapshot('root'), child: snapshot('child') }
+    const host = createHost({
       home,
       records: [
         { id: 'root', cwd: root, isSeeded: false, version: 4, createdAt: Date.now() },
         { id: 'child', cwd: root, parentSession: 'root', isSeeded: false, version: 4, createdAt: Date.now() },
       ],
-      snapshots: { root: parent, child },
+      snapshots,
     })
-    const answer = await post(routes.get(PURGE_ROUTE), {
+    const answer = await post(host.routes.get(PURGE_ROUTE), {
       sessionId: 'root', confirm: 'purge', includeDescendants: true,
     })
     assert.equal(answer.status, 200)
     assert.deepEqual(answer.body.purged.sort(), ['child', 'root'])
-    await assert.rejects(stat(parent.location.path))
-    await assert.rejects(stat(child.location.path))
+    assert.deepEqual(answer.body.skipped, [])
+    assert.equal(answer.body.attachments, 'kept')
+    assert.deepEqual([...host.state.reserved].sort(), ['child', 'root'])
+    assert.deepEqual([...host.state.deleted].sort(), ['child', 'root'])
+    assert.equal(snapshots.root, undefined)
+    assert.equal(snapshots.child, undefined)
     const audit = await readFile(join(home, 'session-purge-audit.jsonl'), 'utf8')
     assert.match(audit, /"action":"purge"/)
   } finally {
@@ -164,39 +173,99 @@ test('route refuses a live Session but can queue it for the next start', async (
   const root = await mkdtemp(join(tmpdir(), 'dsh-purge-live-'))
   const home = join(root, 'home')
   try {
-    const snapshot = await artifact(join(root, 'sessions'), 'root')
-    const routes = createHost({ home, live: ['root'], snapshots: { root: snapshot } })
-    const refused = await post(routes.get(PURGE_ROUTE), { sessionId: 'root', confirm: 'purge' })
+    const snapshots = { root: snapshot('root') }
+    const host = createHost({ home, live: ['root'], records: [{ id: 'root' }], snapshots })
+    const route = host.routes.get(PURGE_ROUTE)
+    const refused = await post(route, { sessionId: 'root', confirm: 'purge' })
     assert.equal(refused.status, 409)
     assert.equal(refused.body.code, 'session/live')
     assert.equal(refused.body.canQueue, true)
+    assert.deepEqual(refused.body.live, ['root'])
+    assert.equal(host.state.reserved.length, 0)
 
-    const queued = await post(routes.get(PURGE_ROUTE), { sessionId: 'root', confirm: 'purge', queueOnly: true })
+    const queued = await post(route, { sessionId: 'root', confirm: 'purge', queueOnly: true })
     assert.equal(queued.status, 202)
+    assert.deepEqual(queued.body.queued, ['root'])
+    assert.equal(queued.body.restartRequired, true)
     const pending = JSON.parse(await readFile(join(home, 'session-purge-pending.json'), 'utf8'))
     assert.deepEqual(pending.items.map(item => item.id), ['root'])
-    assert.equal((await stat(snapshot.location.path)).size > 0, true)
+    assert.ok(snapshots.root !== undefined)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test('route reports unknown Sessions and unsupported backends', async () => {
+test('route reports unknown Sessions, missing stat snapshots, and unsupported backends', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-purge-err-'))
   const home = join(root, 'home')
   try {
-    const missing = createHost({ home })
-    const notFound = await post(missing.get(PURGE_ROUTE), { sessionId: 'ghost', confirm: 'purge' })
+    const missing = createHost({ home, snapshots: {} })
+    const notFound = await post(missing.routes.get(PURGE_ROUTE), { sessionId: 'ghost', confirm: 'purge' })
     assert.equal(notFound.status, 404)
     assert.equal(notFound.body.code, 'session/not-found')
 
-    const unsupported = createHost({
-      home,
-      snapshots: { s1: { header: { id: 's1' }, revision: 1 } },
-    })
-    const refused = await post(unsupported.get(PURGE_ROUTE), { sessionId: 's1', confirm: 'purge' })
+    const unsupported = createHost({ home, snapshots: { s1: snapshot('s1') }, canDelete: false })
+    const refused = await post(unsupported.routes.get(PURGE_ROUTE), { sessionId: 's1', confirm: 'purge' })
     assert.equal(refused.status, 422)
     assert.equal(refused.body.code, 'backend/unsupported')
+    assert.equal(unsupported.state.reserved.length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('preflight keeps the cascade intact and releases earlier reservations when a writer wins the race', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-purge-race-'))
+  const home = join(root, 'home')
+  try {
+    const snapshots = { root: snapshot('root'), child: snapshot('child') }
+    const host = createHost({
+      home,
+      records: [{ id: 'root' }, { id: 'child', parentSession: 'root' }],
+      snapshots,
+      busy: ['child'],
+    })
+    const refused = await post(host.routes.get(PURGE_ROUTE), {
+      sessionId: 'root', confirm: 'purge', includeDescendants: true,
+    })
+    assert.equal(refused.status, 409)
+    assert.equal(refused.body.code, 'session/live')
+    assert.deepEqual(refused.body.live, ['child'])
+    assert.equal(refused.body.canQueue, true)
+    assert.deepEqual(host.state.reserved, ['root'])
+    assert.deepEqual(host.state.released, ['root'])
+    assert.deepEqual(host.state.deleted, [])
+    assert.ok(snapshots.root !== undefined)
+    assert.ok(snapshots.child !== undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a failed delete returns purge/partial, audits the outcome, and releases the held reservation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-purge-partial-'))
+  const home = join(root, 'home')
+  try {
+    const snapshots = { root: snapshot('root'), child: snapshot('child') }
+    const host = createHost({
+      home,
+      records: [{ id: 'root' }, { id: 'child', parentSession: 'root' }],
+      snapshots,
+      deleteFailures: ['child'],
+    })
+    const answer = await post(host.routes.get(PURGE_ROUTE), {
+      sessionId: 'root', confirm: 'purge', includeDescendants: true,
+    })
+    assert.equal(answer.status, 500)
+    assert.equal(answer.body.code, 'purge/partial')
+    assert.deepEqual(answer.body.purged, ['root'])
+    assert.deepEqual(answer.body.skipped, [])
+    assert.deepEqual(answer.body.failed.map(item => item.id), ['child'])
+    assert.equal(snapshots.root, undefined)
+    assert.ok(snapshots.child !== undefined)
+    assert.ok(host.state.released.includes('child'))
+    const audit = await readFile(join(home, 'session-purge-audit.jsonl'), 'utf8')
+    assert.match(audit, /"action":"purge-partial"/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -206,16 +275,16 @@ test('boot drain removes queued Sessions before serving traffic', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-purge-drain-'))
   const home = join(root, 'home')
   try {
-    const snapshot = await artifact(join(root, 'sessions'), 'root')
+    const snapshots = { root: snapshot('root') }
     await mkdir(home, { recursive: true })
     await writeFile(join(home, 'session-purge-pending.json'), JSON.stringify({
       version: 1,
       items: [{ id: 'root', includeDescendants: false, requestedAt: new Date().toISOString() }],
     }))
-    createHost({
+    const host = createHost({
       home,
       records: [{ id: 'root', cwd: root, isSeeded: false, version: 4, createdAt: Date.now() }],
-      snapshots: { root: snapshot },
+      snapshots,
     })
     const pendingPath = join(home, 'session-purge-pending.json')
     let remaining = -1
@@ -229,7 +298,8 @@ test('boot drain removes queued Sessions before serving traffic', async () => {
       if (remaining === 0) break
     }
     assert.equal(remaining, 0)
-    await assert.rejects(stat(snapshot.location.path))
+    assert.deepEqual(host.state.deleted, ['root'])
+    assert.equal(snapshots.root, undefined)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

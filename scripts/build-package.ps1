@@ -26,7 +26,7 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 $plugin = Join-Path $stage 'plugin'
 New-Item -ItemType Directory -Force -Path $plugin | Out-Null
 
-foreach ($item in @('package.json', 'cordis.patch.yml', 'README.md', 'DESIGN.md', 'lib')) {
+foreach ($item in @('package.json', 'cordis.patch.yml', 'README.md', 'DESIGN.md', 'lib', 'locale', 'icon.svg')) {
   Copy-Item -LiteralPath (Join-Path $root $item) -Destination (Join-Path $plugin $item) -Recurse -Force
 }
 foreach ($item in @('install.cmd', 'install.ps1', 'uninstall.cmd', 'uninstall.ps1', 'README.txt')) {

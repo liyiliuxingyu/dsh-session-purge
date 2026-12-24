@@ -1,22 +1,26 @@
 {
   "name": "dsh-session-purge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "为 DeepSeek Harness 提供会话右键永久删除功能的插件",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "lib",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "DESIGN.md"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "dsh": "^0.4.0-alpha.1"
   },
   "dsh": {
     "bundle": {
@@ -24,13 +28,8 @@
     },
     "client": {
       "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-context-menu",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-renderer"
-      ]
+      "immediately": true,
+      "inject": []
     }
   },
   "license": "MIT",

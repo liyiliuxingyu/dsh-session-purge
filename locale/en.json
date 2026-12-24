@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session purge",
+    "description": "Adds a permanent delete command to the Session row and Session header context menus. You confirm by typing the Session title (or DELETE). Active Sessions in this run can be queued and are removed on a later start. Uses the persistence backend's deletion capability; attachment objects are kept."
+  }
+}
